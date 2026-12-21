@@ -7,10 +7,8 @@ import { chromium } from 'playwright-core'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const dist = join(root, 'dist')
-if (!existsSync(join(dist, 'index.html'))) {
-  const built = spawnSync(process.execPath, [join(root, 'scripts/build.mjs')], { stdio: 'inherit' })
-  if (built.status !== 0) process.exit(built.status ?? 1)
-}
+const built = spawnSync(process.execPath, [join(root, 'scripts/build.mjs')], { stdio: 'inherit' })
+if (built.status !== 0) process.exit(built.status ?? 1)
 
 const types = {
   '.html': 'text/html; charset=utf-8',
@@ -52,7 +50,13 @@ function assert(cond, message) {
 try {
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } })
   await page.goto(base, { waitUntil: 'networkidle' })
+  await page.evaluate(() => localStorage.clear())
+  await page.reload({ waitUntil: 'networkidle' })
   await page.waitForSelector('text=Rocket Row Rally')
+  if (await page.getByText('Welcome back!').isVisible().catch(() => false)) {
+    await page.getByRole('button', { name: 'Continue' }).click()
+    await page.getByText('Welcome back!').waitFor({ state: 'hidden' })
+  }
   const body = await page.locator('body').innerText()
   assert(body.includes('Rocket Row Rally'), 'Game title missing on load')
   assert(!/Grok|Cursor/.test(body), 'Unexpected Grok/Cursor branding on screen')
@@ -64,6 +68,106 @@ try {
   assert(/^Charge \d\/6$/.test(chargeText), `Narrow charge label should stay short, got "${chargeText}"`)
   const chargeBox = await charge.first().boundingBox()
   assert(chargeBox && chargeBox.height <= 28, `Charge label wrapped too far: ${chargeBox?.height}`)
+
+  await page.waitForFunction(() => window.__rrr && window.__rrr.current && window.__rrr.current.layout.cell > 0)
+  const canvas = page.locator('canvas')
+  const canvasBox = await canvas.boundingBox()
+  assert(canvasBox, 'Game canvas missing on phone viewport')
+
+  const readState = () => page.evaluate(() => {
+    const state = window.__rrr.current
+    return {
+      layout: state.layout,
+      score: state.score,
+      piecesPlaced: state.piecesPlaced,
+      selected: state.selected,
+      tray: state.tray.map((piece) => piece && { used: piece.used, w: piece.shape.w, h: piece.shape.h, cells: piece.shape.cells }),
+      board: state.board,
+    }
+  })
+
+  async function canvasPoint(x, y) {
+    const box = await canvas.boundingBox()
+    const state = await readState()
+    return {
+      x: box.x + (x / state.layout.W) * box.width,
+      y: box.y + (y / state.layout.H) * box.height,
+    }
+  }
+
+  async function dragCanvas(from, to) {
+    const start = await canvasPoint(from.x, from.y)
+    const end = await canvasPoint(to.x, to.y)
+    await page.mouse.move(start.x, start.y)
+    await page.mouse.down()
+    await page.mouse.move((start.x + end.x) / 2, (start.y + end.y) / 2, { steps: 8 })
+    await page.mouse.move(end.x, end.y, { steps: 8 })
+    await page.mouse.up()
+    await page.waitForTimeout(140)
+  }
+
+  function firstOpenCell(board, shape) {
+    for (let row = 0; row <= 8 - shape.h; row++) {
+      for (let col = 0; col <= 8 - shape.w; col++) {
+        const fits = shape.cells.every(([dr, dc]) => board[row + dr][col + dc] === 0)
+        if (fits) return { row, col }
+      }
+    }
+    return null
+  }
+
+  let state = await readState()
+  const trayIndex = state.tray.findIndex((piece) => piece && !piece.used)
+  assert(trayIndex >= 0, 'No tray piece available to drag')
+  const piece = state.tray[trayIndex]
+  const slotW = state.layout.W / 3
+  const trayFrom = {
+    x: trayIndex * slotW + slotW / 2,
+    y: state.layout.ty + state.layout.th / 2,
+  }
+  const open = firstOpenCell(state.board, piece)
+  assert(open, 'No open board cell for the first tray piece')
+  const dropTo = {
+    x: state.layout.bx + (open.col + piece.w / 2) * state.layout.cell,
+    y: state.layout.by + (open.row + piece.h / 2) * state.layout.cell,
+  }
+  await dragCanvas(trayFrom, dropTo)
+  state = await readState()
+  assert(state.piecesPlaced >= 1, 'Drag-and-drop did not place a piece on the phone board')
+  assert(state.score > 0, 'Placing a dragged piece did not score')
+
+  const nextIndex = state.tray.findIndex((item) => item && !item.used)
+  if (nextIndex >= 0) {
+    const next = state.tray[nextIndex]
+    let occupied = null
+    for (let row = 0; row < 8 && !occupied; row++) {
+      for (let col = 0; col < 8; col++) {
+        if (state.board[row][col]) {
+          occupied = { row, col }
+          break
+        }
+      }
+    }
+    const snapTarget = firstOpenCell(state.board, next)
+    if (occupied && snapTarget) {
+      const magnetFrom = {
+        x: nextIndex * slotW + slotW / 2,
+        y: state.layout.ty + state.layout.th / 2,
+      }
+      const magnetTo = {
+        x: state.layout.bx + (occupied.col + next.w / 2) * state.layout.cell,
+        y: state.layout.by + (occupied.row + next.h / 2) * state.layout.cell,
+      }
+      const before = state.piecesPlaced
+      await dragCanvas(magnetFrom, magnetTo)
+      state = await readState()
+      assert(state.piecesPlaced > before, 'Magnetic snap did not pop a piece into a nearby open box')
+    }
+  }
+
+  await page.getByRole('button', { name: 'Rotate selected piece' }).click()
+  state = await readState()
+  assert(state.selected !== null, 'Rotate should keep tap-to-select working after a drag')
 
   await page.getByRole('button', { name: 'Pause game' }).click()
   await page.getByRole('button', { name: 'Continue' }).waitFor()
@@ -89,8 +193,52 @@ try {
 
   const desktop = await browser.newPage({ viewport: { width: 1280, height: 800 } })
   await desktop.goto(base, { waitUntil: 'networkidle' })
+  await desktop.evaluate(() => localStorage.clear())
+  await desktop.reload({ waitUntil: 'networkidle' })
+  if (await desktop.getByText('Welcome back!').isVisible().catch(() => false)) {
+    await desktop.getByRole('button', { name: 'Continue' }).click()
+    await desktop.getByText('Welcome back!').waitFor({ state: 'hidden' })
+  }
   const desktopCharge = desktop.locator('text=/Mega Rocket charge \\d\\/6/')
   await desktopCharge.first().waitFor()
+  await desktop.waitForFunction(() => window.__rrr && window.__rrr.current && window.__rrr.current.layout.cell > 0)
+  const desktopCanvas = desktop.locator('canvas')
+  const desktopBox = await desktopCanvas.boundingBox()
+  const desktopState = await desktop.evaluate(() => {
+    const state = window.__rrr.current
+    return { layout: state.layout, tray: state.tray, piecesPlaced: state.piecesPlaced, board: state.board }
+  })
+  const desktopIndex = desktopState.tray.findIndex((piece) => piece && !piece.used)
+  if (desktopBox && desktopIndex >= 0) {
+    const shape = desktopState.tray[desktopIndex].shape
+    let target = null
+    for (let row = 0; row <= 8 - shape.h && !target; row++) {
+      for (let col = 0; col <= 8 - shape.w; col++) {
+        if (shape.cells.every(([dr, dc]) => desktopState.board[row + dr][col + dc] === 0)) {
+          target = { row, col }
+          break
+        }
+      }
+    }
+    if (target) {
+      const slotW = desktopState.layout.W / 3
+      const from = {
+        x: desktopBox.x + ((desktopIndex * slotW + slotW / 2) / desktopState.layout.W) * desktopBox.width,
+        y: desktopBox.y + ((desktopState.layout.ty + desktopState.layout.th / 2) / desktopState.layout.H) * desktopBox.height,
+      }
+      const to = {
+        x: desktopBox.x + ((desktopState.layout.bx + (target.col + shape.w / 2) * desktopState.layout.cell) / desktopState.layout.W) * desktopBox.width,
+        y: desktopBox.y + ((desktopState.layout.by + (target.row + shape.h / 2) * desktopState.layout.cell) / desktopState.layout.H) * desktopBox.height,
+      }
+      await desktop.mouse.move(from.x, from.y)
+      await desktop.mouse.down()
+      await desktop.mouse.move(to.x, to.y, { steps: 10 })
+      await desktop.mouse.up()
+      await desktop.waitForTimeout(140)
+      const placed = await desktop.evaluate(() => window.__rrr.current.piecesPlaced)
+      assert(placed >= 1, 'Desktop drag-and-drop did not place a piece')
+    }
+  }
 } catch (error) {
   failures.push(error instanceof Error ? error.message : String(error))
 } finally {
