@@ -49,10 +49,27 @@ function assert(cond, message) {
 
 try {
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } })
+  const pageErrors = []
+  page.on('pageerror', (error) => pageErrors.push(error.message))
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') pageErrors.push(msg.text())
+  })
   await page.goto(base, { waitUntil: 'networkidle' })
   await page.evaluate(() => localStorage.clear())
   await page.reload({ waitUntil: 'networkidle' })
   await page.waitForSelector('text=Rocket Row Rally')
+  async function enterFromHome(target = page, mode = 'Classic') {
+    const home = target.getByTestId('home-screen')
+    if (await home.isVisible().catch(() => false)) {
+      await home.getByRole('button', { name: mode }).click()
+      await home.waitFor({ state: 'hidden' })
+    }
+    if (mode === 'Levels' && await target.getByText('Space Missions').isVisible().catch(() => false)) {
+      await target.getByRole('button', { name: 'Level 1 Countdown' }).click()
+      await target.getByText('Space Missions').waitFor({ state: 'hidden' })
+    }
+  }
+  await enterFromHome(page, 'Classic')
   if (await page.getByText('Welcome back!').isVisible().catch(() => false)) {
     await page.getByRole('button', { name: 'Continue' }).click()
     await page.getByText('Welcome back!').waitFor({ state: 'hidden' })
@@ -61,6 +78,26 @@ try {
   assert(body.includes('Rocket Row Rally'), 'Game title missing on load')
   assert(!/Grok|Cursor/.test(body), 'Unexpected Grok/Cursor branding on screen')
   assert(body.includes('More from Delavido Labs'), 'Delavido Labs footer missing')
+  assert(body.includes('BETA'), 'BETA badge missing during beta testing')
+  assert(body.includes('Privacy Policy'), 'Privacy Policy link missing')
+  assert(body.includes('Support'), 'Support link missing')
+  assert(!body.includes('Play Again'), 'Play Again should not appear')
+  const privacy = page.getByRole('link', { name: 'Privacy Policy' })
+  const support = page.getByRole('link', { name: 'Support' })
+  assert(await privacy.getAttribute('href') === 'https://delavidolabs.com/privacy', 'Privacy Policy href mismatch')
+  assert(await support.getAttribute('href') === 'https://delavidolabs.com/support', 'Support href mismatch')
+
+  async function assertTouchTarget(locator, label) {
+    const box = await locator.boundingBox()
+    assert(box && box.height >= 44 && box.width >= 44, `${label} touch target too small: ${box ? `${Math.round(box.width)}x${Math.round(box.height)}` : 'missing'}`)
+  }
+  await assertTouchTarget(page.getByRole('button', { name: 'Toggle sound' }), 'Sound button')
+  await assertTouchTarget(page.getByRole('button', { name: 'Pause game' }), 'Pause button')
+  await assertTouchTarget(page.getByRole('button', { name: 'Restart game' }), 'Restart button')
+  await assertTouchTarget(page.getByRole('button', { name: '★ Pro' }), 'Pro button')
+  await assertTouchTarget(page.getByRole('button', { name: 'Classic' }), 'Classic button')
+  await assertTouchTarget(privacy, 'Privacy Policy link')
+  await assertTouchTarget(support, 'Support link')
 
   const charge = page.locator('text=/Charge \\d\\/6|Mega Rocket charge \\d\\/6/')
   await charge.first().waitFor()
@@ -154,9 +191,10 @@ try {
         x: nextIndex * slotW + slotW / 2,
         y: state.layout.ty + state.layout.th / 2,
       }
+      // Hover just off the valid cell so magnetic snap has to engage.
       const magnetTo = {
-        x: state.layout.bx + (occupied.col + next.w / 2) * state.layout.cell,
-        y: state.layout.by + (occupied.row + next.h / 2) * state.layout.cell,
+        x: state.layout.bx + (snapTarget.col + next.w / 2) * state.layout.cell + state.layout.cell * 0.45,
+        y: state.layout.by + (snapTarget.row + next.h / 2) * state.layout.cell,
       }
       const before = state.piecesPlaced
       await dragCanvas(magnetFrom, magnetTo)
@@ -175,30 +213,170 @@ try {
   assert(await page.getByText('Paused').isVisible(), 'Pause screen missing')
   await page.getByRole('button', { name: 'Continue' }).click()
   await page.getByText('Paused').waitFor({ state: 'hidden' })
+  assert(!(await page.getByTestId('home-screen').isVisible().catch(() => false)), 'Pause Continue should resume the run')
 
   await page.getByRole('button', { name: 'Pause game' }).click()
   await page.getByRole('button', { name: 'Exit' }).click()
-  await page.getByRole('button', { name: 'Continue' }).waitFor()
+  await page.getByTestId('home-screen').waitFor()
+  assert(await page.getByRole('button', { name: 'Continue saved run' }).isVisible(), 'Pause Exit should return to the title screen with Continue')
+  await page.getByRole('button', { name: 'Continue saved run' }).click()
+  await page.getByTestId('home-screen').waitFor({ state: 'hidden' })
 
   await page.reload({ waitUntil: 'networkidle' })
-  await page.getByText('Welcome back!').waitFor()
-  await page.getByRole('button', { name: 'Continue' }).waitFor()
-  await page.getByRole('button', { name: 'Exit' }).waitFor()
-  await page.getByRole('button', { name: 'Continue' }).click()
-  await page.getByText('Welcome back!').waitFor({ state: 'hidden' })
+  await page.getByTestId('home-screen').waitFor()
+  await page.getByRole('button', { name: 'Continue saved run' }).waitFor()
+  await page.getByRole('button', { name: 'Continue saved run' }).click()
+  await page.getByTestId('home-screen').waitFor({ state: 'hidden' })
 
   await page.getByRole('button', { name: '★ Pro' }).click()
   await page.getByText('$4.99').waitFor()
+  await page.getByText('nothing to buy yet').waitFor()
   await page.getByRole('button', { name: 'Continue' }).click()
+
+  await page.evaluate(() => {
+    const state = window.__rrr.current
+    state.bonusBurst = { amount: 40, at: performance.now() }
+  })
+  await page.getByTestId('gold-coin').waitFor()
+  await page.getByTestId('points-burst').waitFor()
+  assert(await page.getByTestId('points-burst').innerText() === '+40', 'Bonus points burst missing from HUD')
+
+  await page.evaluate(() => {
+    const state = window.__rrr.current
+    state.over = true
+    state.reviveUsed = false
+    state.paused = false
+    state.resumePrompt = false
+  })
+  await page.getByText('Game over').waitFor()
+  const overText = await page.locator('body').innerText()
+  assert(overText.includes('Continue'), 'Game-over Continue missing')
+  assert(overText.includes('New run'), 'Game-over new-run Continue missing')
+  assert(overText.includes('Free Revive'), 'Game-over revive Continue missing')
+  assert(overText.includes('Exit'), 'Game-over Exit missing')
+  assert(!overText.includes('Play Again'), 'Play Again still shown on game over')
+  assert(overText.includes('Preview of rewarded ad / Pro perk'), 'Revive preview placeholder missing')
+  await page.getByRole('button', { name: /Continue \(Free Revive\)/ }).click()
+  await page.getByText('Game over').waitFor({ state: 'hidden' })
+  const revived = await page.evaluate(() => ({ over: window.__rrr.current.over, reviveUsed: window.__rrr.current.reviveUsed }))
+  assert(!revived.over && revived.reviveUsed, 'Free Revive Continue did not resume the run')
+
+  await page.evaluate(() => {
+    const state = window.__rrr.current
+    state.over = true
+    state.reviveUsed = true
+    state.paused = false
+    state.resumePrompt = false
+  })
+  await page.getByText('Game over').waitFor()
+  await page.getByRole('button', { name: 'Continue and start a new run' }).click()
+  await page.getByText('Game over').waitFor({ state: 'hidden' })
+  assert(!(await page.getByTestId('home-screen').isVisible().catch(() => false)), 'New-run Continue should start another Classic run')
+
+  await page.evaluate(() => {
+    const state = window.__rrr.current
+    state.over = true
+    state.reviveUsed = true
+  })
+  await page.getByText('Game over').waitFor()
+  await page.getByRole('button', { name: 'Exit' }).click()
+  await page.getByTestId('home-screen').waitFor()
+  assert(!(await page.getByText('Game over').isVisible().catch(() => false)), 'Classic Game Over Exit should leave the game-over screen')
+
+  await enterFromHome(page, 'Daily')
+  await page.evaluate(() => {
+    const state = window.__rrr.current
+    state.banner = true
+    state.won = true
+    state.over = false
+  })
+  await page.getByText('Daily target beaten!').waitFor()
+  await page.getByRole('button', { name: 'Continue' }).click()
+  await page.getByText('Daily target beaten!').waitFor({ state: 'hidden' })
+  await page.evaluate(() => {
+    const state = window.__rrr.current
+    state.banner = true
+    state.won = true
+  })
+  await page.getByText('Daily target beaten!').waitFor()
+  await page.getByRole('button', { name: 'Exit' }).click()
+  await page.getByTestId('home-screen').waitFor()
+
+  await enterFromHome(page, 'Levels')
+  await page.getByRole('button', { name: 'Pause game' }).click()
+  await page.getByText('Paused').waitFor()
+  await page.getByRole('button', { name: 'Continue' }).click()
+  await page.getByText('Paused').waitFor({ state: 'hidden' })
+  await page.evaluate(() => {
+    const state = window.__rrr.current
+    state.over = true
+    state.reviveUsed = false
+  })
+  await page.getByText(/Game over|Out of Fuel/).waitFor()
+  await page.getByRole('button', { name: /Continue \(.*Free Revive\)|Continue \(\+5 Moves/ }).click()
+  await page.getByText(/Game over|Out of Fuel/).waitFor({ state: 'hidden' })
+  await page.evaluate(() => {
+    const state = window.__rrr.current
+    state.over = true
+    state.reviveUsed = true
+  })
+  await page.getByText(/Game over|Out of Fuel/).waitFor()
+  await page.getByRole('button', { name: 'Continue and retry this mission' }).click()
+  await page.getByText(/Game over|Out of Fuel/).waitFor({ state: 'hidden' })
+  await page.evaluate(() => {
+    const state = window.__rrr.current
+    state.over = true
+    state.reviveUsed = true
+  })
+  await page.getByText(/Game over|Out of Fuel/).waitFor()
+  await page.getByRole('button', { name: 'Exit' }).click()
+  await page.getByTestId('home-screen').waitFor()
+
+  await enterFromHome(page, 'Levels')
+  await page.evaluate(() => {
+    const state = window.__rrr.current
+    state.missionDone = true
+    state.missionStars = 2
+    state.over = false
+  })
+  await page.getByText('MISSION COMPLETE').waitFor()
+  await page.getByRole('button', { name: 'Continue and replay this mission' }).click()
+  await page.getByText('MISSION COMPLETE').waitFor({ state: 'hidden' })
+  await page.evaluate(() => {
+    const state = window.__rrr.current
+    state.missionDone = true
+    state.missionStars = 2
+  })
+  await page.getByText('MISSION COMPLETE').waitFor()
+  const levelBefore = await page.evaluate(() => window.__rrr.current.level)
+  await page.getByRole('button', { name: 'Continue', exact: true }).click()
+  await page.getByText('MISSION COMPLETE').waitFor({ state: 'hidden' })
+  const levelAfter = await page.evaluate(() => window.__rrr.current.level)
+  assert(levelAfter === levelBefore + 1, `Mission Complete Continue should advance a level, got ${levelBefore} -> ${levelAfter}`)
+  await page.evaluate(() => {
+    const state = window.__rrr.current
+    state.missionDone = true
+    state.missionStars = 1
+  })
+  await page.getByText('MISSION COMPLETE').waitFor()
+  await page.getByRole('button', { name: 'Exit' }).click()
+  await page.getByTestId('home-screen').waitFor()
+  assert(!(await page.getByText('MISSION COMPLETE').isVisible().catch(() => false)), 'Mission Complete Exit should leave the mission screen')
 
   const desktop = await browser.newPage({ viewport: { width: 1280, height: 800 } })
   await desktop.goto(base, { waitUntil: 'networkidle' })
   await desktop.evaluate(() => localStorage.clear())
   await desktop.reload({ waitUntil: 'networkidle' })
+  await enterFromHome(desktop, 'Classic')
   if (await desktop.getByText('Welcome back!').isVisible().catch(() => false)) {
     await desktop.getByRole('button', { name: 'Continue' }).click()
     await desktop.getByText('Welcome back!').waitFor({ state: 'hidden' })
   }
+  await desktop.getByRole('button', { name: 'Pause game' }).click()
+  await desktop.getByRole('button', { name: 'Exit' }).click()
+  await desktop.getByTestId('home-screen').waitFor()
+  await desktop.getByTestId('home-screen').getByRole('button', { name: 'Classic' }).click()
+  await desktop.getByTestId('home-screen').waitFor({ state: 'hidden' })
   const desktopCharge = desktop.locator('text=/Mega Rocket charge \\d\\/6/')
   await desktopCharge.first().waitFor()
   await desktop.waitForFunction(() => window.__rrr && window.__rrr.current && window.__rrr.current.layout.cell > 0)
@@ -239,6 +417,7 @@ try {
       assert(placed >= 1, 'Desktop drag-and-drop did not place a piece')
     }
   }
+  assert(pageErrors.length === 0, `Phone viewport console/page errors: ${pageErrors.join(' | ')}`)
 } catch (error) {
   failures.push(error instanceof Error ? error.message : String(error))
 } finally {
