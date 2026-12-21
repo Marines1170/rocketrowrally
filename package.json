@@ -1,0 +1,14 @@
+{
+  "name": "rocket-row-rally",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Rocket Row Rally — cosmic block-puzzle game by Delavido Labs",
+  "scripts": {
+    "test": "node scripts/verify.mjs && node scripts/ui-test.mjs",
+    "build": "node scripts/build.mjs",
+    "preview": "node scripts/serve.mjs"
+  },
+  "dependencies": {
+    "playwright-core": "^1.49.1"
+  }
+}
