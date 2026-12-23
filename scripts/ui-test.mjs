@@ -75,7 +75,7 @@ try {
     await page.getByText('Welcome back!').waitFor({ state: 'hidden' })
   }
   await page.getByTestId('rotate-hint').waitFor()
-  assert(await page.getByTestId('rotate-hint').innerText().then((text) => text.includes('Tap ↻ Rotate to spin pieces!')), 'First-time rotate tooltip missing on a fresh session')
+  assert(await page.getByTestId('rotate-hint').innerText().then((text) => text.includes('Tap a piece again (or ↻) to rotate')), 'First-time rotate tooltip missing on a fresh session')
   const hintBox = await page.getByTestId('rotate-hint').boundingBox()
   const rotateBox = await page.getByTestId('rotate-button').boundingBox()
   assert(hintBox && hintBox.x >= 0 && hintBox.y >= 0 && hintBox.x + hintBox.width <= 390 && hintBox.y + hintBox.height <= 844, `Rotate tooltip clipped on 390x844: ${JSON.stringify(hintBox)}`)
@@ -183,7 +183,7 @@ try {
   assert(state.piecesPlaced >= 1, 'Drag-and-drop did not place a piece on the phone board')
   assert(state.score > 0, 'Placing a dragged piece did not score')
   await page.getByTestId('rotate-toast').waitFor()
-  assert((await page.getByTestId('rotate-toast').innerText()).includes('Tap ↻ Rotate to turn a block so it fits!'), 'First placement should show the rotate hint toast')
+  assert((await page.getByTestId('rotate-toast').innerText()).includes('Tap a piece again (or ↻) to rotate!'), 'First placement should show the rotate hint toast')
 
   const nextIndex = state.tray.findIndex((item) => item && !item.used)
   if (nextIndex >= 0) {
@@ -460,6 +460,134 @@ try {
       assert(placed >= 1, 'Desktop drag-and-drop did not place a piece')
     }
   }
+  const tapPage = await browser.newPage({ viewport: { width: 390, height: 844 } })
+  const tapErrors = []
+  tapPage.on('pageerror', (error) => tapErrors.push(error.message))
+  tapPage.on('console', (msg) => {
+    if (msg.type() === 'error') tapErrors.push(msg.text())
+  })
+  await tapPage.goto(base, { waitUntil: 'networkidle' })
+  await tapPage.evaluate(() => localStorage.clear())
+  await tapPage.reload({ waitUntil: 'networkidle' })
+  await enterFromHome(tapPage, 'Classic')
+  if (await tapPage.getByText('Welcome back!').isVisible().catch(() => false)) {
+    await tapPage.getByRole('button', { name: 'Continue' }).click()
+    await tapPage.getByText('Welcome back!').waitFor({ state: 'hidden' })
+  }
+  await tapPage.waitForFunction(() => window.__rrr && window.__rrr.current && window.__rrr.current.layout.cell > 0)
+  await tapPage.evaluate(() => {
+    const state = window.__rrr.current
+    state.tray[0] = {
+      used: false,
+      color: 1,
+      shape: { w: 3, h: 1, cells: [[0, 0], [0, 1], [0, 2]], weight: 3 },
+    }
+    state.selected = null
+    state.rotateHintSeen = true
+    state.over = false
+    state.paused = false
+  })
+  async function tapCanvas(page, x, y) {
+    const box = await page.locator('canvas').boundingBox()
+    const layout = await page.evaluate(() => window.__rrr.current.layout)
+    await page.mouse.click(
+      box.x + (x / layout.W) * box.width,
+      box.y + (y / layout.H) * box.height,
+    )
+    await page.waitForTimeout(80)
+  }
+  const tapLayout = await tapPage.evaluate(() => window.__rrr.current.layout)
+  const tapSlot = { x: tapLayout.W / 6, y: tapLayout.ty + tapLayout.th / 2 }
+  await tapCanvas(tapPage, tapSlot.x, tapSlot.y)
+  let tapState = await tapPage.evaluate(() => ({
+    selected: window.__rrr.current.selected,
+    w: window.__rrr.current.tray[0].shape.w,
+    h: window.__rrr.current.tray[0].shape.h,
+  }))
+  assert(tapState.selected === 0, 'First tap on an unselected tray piece should select it')
+  assert(tapState.w === 3 && tapState.h === 1, 'Selecting a tray piece should not rotate it')
+  await tapCanvas(tapPage, tapSlot.x, tapSlot.y)
+  tapState = await tapPage.evaluate(() => ({
+    selected: window.__rrr.current.selected,
+    w: window.__rrr.current.tray[0].shape.w,
+    h: window.__rrr.current.tray[0].shape.h,
+    piecesPlaced: window.__rrr.current.piecesPlaced,
+  }))
+  assert(tapState.selected === 0, 'Tapping a selected tray piece should keep it selected')
+  assert(tapState.w === 1 && tapState.h === 3, 'Tapping a selected tray piece should rotate it 90° clockwise')
+  const dragStart = await tapPage.evaluate(() => {
+    const layout = window.__rrr.current.layout
+    const box = document.querySelector('canvas').getBoundingClientRect()
+    return {
+      x: box.x + ((layout.W / 6) / layout.W) * box.width,
+      y: box.y + ((layout.ty + layout.th / 2) / layout.H) * box.height,
+    }
+  })
+  await tapPage.mouse.move(dragStart.x, dragStart.y)
+  await tapPage.mouse.down()
+  await tapPage.mouse.move(dragStart.x + 18, dragStart.y - 24, { steps: 6 })
+  const dragging = await tapPage.evaluate(() => !!window.__rrr.current.drag)
+  await tapPage.mouse.up()
+  await tapPage.waitForTimeout(80)
+  assert(dragging, 'Moving past the drag threshold should start drag-and-drop instead of rotating')
+  const afterDrag = await tapPage.evaluate(() => ({
+    w: window.__rrr.current.tray[0].shape.w,
+    h: window.__rrr.current.tray[0].shape.h,
+  }))
+  assert(afterDrag.w === 1 && afterDrag.h === 3, 'A drag should not rotate the piece again')
+  assert(tapErrors.length === 0, `Tap-rotate console/page errors: ${tapErrors.join(' | ')}`)
+  await tapPage.close()
+
+  const safariPage = await browser.newPage({ viewport: { width: 390, height: 664 } })
+  const safariErrors = []
+  safariPage.on('pageerror', (error) => safariErrors.push(error.message))
+  safariPage.on('console', (msg) => {
+    if (msg.type() === 'error') safariErrors.push(msg.text())
+  })
+  await safariPage.goto(base, { waitUntil: 'networkidle' })
+  await safariPage.evaluate(() => {
+    localStorage.clear()
+    localStorage.setItem('rrr_rotate_hint_v1', '1')
+  })
+  await safariPage.reload({ waitUntil: 'networkidle' })
+  await safariPage.getByTestId('home-screen').waitFor()
+  await safariPage.getByTestId('home-screen').getByRole('button', { name: 'Levels' }).click()
+  await safariPage.getByText('Space Missions').waitFor()
+  await safariPage.getByRole('button', { name: 'Level 29 Quantum Rift' }).click()
+  await safariPage.getByText('Space Missions').waitFor({ state: 'hidden' })
+  await safariPage.waitForFunction(() => window.__rrr && window.__rrr.current && window.__rrr.current.layout.cell > 0)
+  await safariPage.evaluate(() => {
+    window.__rrr.current.score = 45
+  })
+  await safariPage.waitForTimeout(120)
+  const titleBox = await safariPage.getByTestId('game-title').boundingBox()
+  const titleText = await safariPage.getByTestId('game-title').innerText()
+  const titleFits = await safariPage.getByTestId('game-title').evaluate((el) => el.scrollWidth <= el.clientWidth + 1)
+  assert(titleText === 'Rocket Row Rally', `Play header title should stay fully readable, got "${titleText}"`)
+  assert(titleFits, 'Play header title should not ellipsize on a 390px iPhone viewport')
+  assert(titleBox && titleBox.x >= 0 && titleBox.x + titleBox.width <= 390, 'Play header title should stay on screen')
+  const progressText = await safariPage.getByTestId('star-progress').innerText()
+  assert(progressText.includes('1,300') || progressText.includes('1300'), `Level 29 progress should use the mission score goal, got "${progressText}"`)
+  assert(!progressText.includes('/ 150') && !progressText.includes('/150'), `Level 29 progress must not use the Classic 150 denominator, got "${progressText}"`)
+  const rotateBoxSafari = await safariPage.getByTestId('rotate-button').boundingBox()
+  const canvasBoxSafari = await safariPage.locator('canvas').boundingBox()
+  const trayBottom = await safariPage.evaluate(() => {
+    const canvas = document.querySelector('canvas').getBoundingClientRect()
+    const layout = window.__rrr.current.layout
+    return canvas.top + ((layout.ty + layout.th) / layout.H) * canvas.height
+  })
+  assert(rotateBoxSafari && rotateBoxSafari.y >= 0 && rotateBoxSafari.y + rotateBoxSafari.height <= 664, `Rotate control clipped on 390x664: ${JSON.stringify(rotateBoxSafari)}`)
+  assert(canvasBoxSafari && canvasBoxSafari.y + canvasBoxSafari.height <= 664, `Canvas/tray clipped on 390x664: ${JSON.stringify(canvasBoxSafari)}`)
+  assert(trayBottom <= 664, `Piece tray clipped on 390x664, tray bottom ${trayBottom}`)
+  const pageOverflow = await safariPage.evaluate(() => ({
+    scrollH: document.documentElement.scrollHeight,
+    innerH: window.innerHeight,
+    bodyOverflow: getComputedStyle(document.body).overflow,
+  }))
+  assert(pageOverflow.scrollH <= pageOverflow.innerH + 1, `Play screen should not scroll on 390x664: ${JSON.stringify(pageOverflow)}`)
+  assert(safariErrors.length === 0, `Safari viewport console/page errors: ${safariErrors.join(' | ')}`)
+  await safariPage.close()
+
   const dismissPage = await browser.newPage({ viewport: { width: 390, height: 844 } })
   const dismissErrors = []
   dismissPage.on('pageerror', (error) => dismissErrors.push(error.message))
