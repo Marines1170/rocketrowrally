@@ -74,6 +74,12 @@ try {
     await page.getByRole('button', { name: 'Continue' }).click()
     await page.getByText('Welcome back!').waitFor({ state: 'hidden' })
   }
+  await page.getByTestId('rotate-hint').waitFor()
+  assert(await page.getByTestId('rotate-hint').innerText().then((text) => text.includes('Tap ↻ Rotate to spin pieces!')), 'First-time rotate tooltip missing on a fresh session')
+  const hintBox = await page.getByTestId('rotate-hint').boundingBox()
+  const rotateBox = await page.getByTestId('rotate-button').boundingBox()
+  assert(hintBox && hintBox.x >= 0 && hintBox.y >= 0 && hintBox.x + hintBox.width <= 390 && hintBox.y + hintBox.height <= 844, `Rotate tooltip clipped on 390x844: ${JSON.stringify(hintBox)}`)
+  assert(rotateBox && hintBox && hintBox.y + hintBox.height <= rotateBox.y + 2, 'Rotate tooltip should sit above the Rotate button')
   const body = await page.locator('body').innerText()
   assert(body.includes('Rocket Row Rally'), 'Game title missing on load')
   assert(!/Grok|Cursor/.test(body), 'Unexpected Grok/Cursor branding on screen')
@@ -86,6 +92,10 @@ try {
   const support = page.getByRole('link', { name: 'Support' })
   assert(await privacy.getAttribute('href') === 'https://delavidolabs.com/privacy', 'Privacy Policy href mismatch')
   assert(await support.getAttribute('href') === 'https://delavidolabs.com/support', 'Support href mismatch')
+  const privacyBox = await privacy.boundingBox()
+  const supportBox = await support.boundingBox()
+  assert(privacyBox && privacyBox.y >= 0 && privacyBox.y + privacyBox.height <= 844, 'Privacy Policy should stay fully visible on 390x844')
+  assert(supportBox && supportBox.y >= 0 && supportBox.y + supportBox.height <= 844, 'Support should stay fully visible on 390x844')
 
   async function assertTouchTarget(locator, label) {
     const box = await locator.boundingBox()
@@ -172,6 +182,8 @@ try {
   state = await readState()
   assert(state.piecesPlaced >= 1, 'Drag-and-drop did not place a piece on the phone board')
   assert(state.score > 0, 'Placing a dragged piece did not score')
+  await page.getByTestId('rotate-toast').waitFor()
+  assert((await page.getByTestId('rotate-toast').innerText()).includes('Tap ↻ Rotate to turn a block so it fits!'), 'First placement should show the rotate hint toast')
 
   const nextIndex = state.tray.findIndex((item) => item && !item.used)
   if (nextIndex >= 0) {
@@ -206,6 +218,36 @@ try {
   await page.getByRole('button', { name: 'Rotate selected piece' }).click()
   state = await readState()
   assert(state.selected !== null, 'Rotate should keep tap-to-select working after a drag')
+  await page.getByTestId('rotate-hint').waitFor({ state: 'hidden' })
+  const rotateHintFlag = await page.evaluate(() => localStorage.getItem('rrr_rotate_hint_v1'))
+  assert(rotateHintFlag === '1', 'Rotating a piece should persist the rotate-hint seen flag')
+
+  await page.evaluate(() => {
+    const state = window.__rrr.current
+    for (let row = 0; row < 8; row++) {
+      for (let col = 0; col < 8; col++) state.board[row][col] = col === 3 ? 0 : 1
+    }
+    state.tray[0] = {
+      used: false,
+      color: 1,
+      shape: { w: 3, h: 1, cells: [[0, 0], [0, 1], [0, 2]], weight: 3 },
+    }
+    state.tray[1] = { ...state.tray[1], used: true }
+    state.tray[2] = { ...state.tray[2], used: true }
+    state.selected = 0
+    state.rotateFitNudgeUntil = 0
+    state.over = false
+    state.paused = false
+  })
+  await page.getByTestId('rotate-fit-nudge').waitFor()
+  assert(await page.getByTestId('rotate-fit-nudge').innerText() === '↻ Rotate to fit!', 'Rotate-to-fit nudge missing when a selected piece only fits after spinning')
+  await page.getByRole('button', { name: 'Rotate selected piece' }).click()
+  await page.getByTestId('rotate-fit-nudge').waitFor({ state: 'hidden' })
+  const fitted = await page.evaluate(() => {
+    const piece = window.__rrr.current.tray[0]
+    return { w: piece.shape.w, h: piece.shape.h }
+  })
+  assert(fitted.w === 1 && fitted.h === 3, 'Rotate-to-fit should spin the blocked bar into the open column')
 
   await page.getByRole('button', { name: 'Pause game' }).click()
   await page.getByRole('button', { name: 'Continue' }).waitFor()
@@ -227,6 +269,7 @@ try {
   await page.getByRole('button', { name: 'Continue saved run' }).waitFor()
   await page.getByRole('button', { name: 'Continue saved run' }).click()
   await page.getByTestId('home-screen').waitFor({ state: 'hidden' })
+  assert(!(await page.getByTestId('rotate-hint').isVisible().catch(() => false)), 'Returning players should not see the first-time rotate tooltip')
 
   await page.getByRole('button', { name: '★ Pro' }).click()
   await page.getByText('$4.99').waitFor()
@@ -417,6 +460,32 @@ try {
       assert(placed >= 1, 'Desktop drag-and-drop did not place a piece')
     }
   }
+  const dismissPage = await browser.newPage({ viewport: { width: 390, height: 844 } })
+  const dismissErrors = []
+  dismissPage.on('pageerror', (error) => dismissErrors.push(error.message))
+  dismissPage.on('console', (msg) => {
+    if (msg.type() === 'error') dismissErrors.push(msg.text())
+  })
+  await dismissPage.goto(base, { waitUntil: 'networkidle' })
+  await dismissPage.evaluate(() => localStorage.clear())
+  await dismissPage.reload({ waitUntil: 'networkidle' })
+  await enterFromHome(dismissPage, 'Classic')
+  await dismissPage.getByTestId('rotate-hint').waitFor()
+  await dismissPage.getByRole('button', { name: 'Dismiss rotate hint' }).click()
+  await dismissPage.getByTestId('rotate-hint').waitFor({ state: 'hidden' })
+  assert(await dismissPage.evaluate(() => localStorage.getItem('rrr_rotate_hint_v1')) === '1', 'Dismissing the rotate tooltip should persist the seen flag')
+  await dismissPage.reload({ waitUntil: 'networkidle' })
+  await dismissPage.getByTestId('home-screen').waitFor()
+  if (await dismissPage.getByRole('button', { name: 'Continue saved run' }).isVisible().catch(() => false)) {
+    await dismissPage.getByRole('button', { name: 'Continue saved run' }).click()
+  } else {
+    await enterFromHome(dismissPage, 'Classic')
+  }
+  await dismissPage.getByTestId('home-screen').waitFor({ state: 'hidden' })
+  assert(!(await dismissPage.getByTestId('rotate-hint').isVisible().catch(() => false)), 'Dismissed rotate tooltip should stay gone after reload')
+  assert(dismissErrors.length === 0, `Dismiss-path console/page errors: ${dismissErrors.join(' | ')}`)
+  await dismissPage.close()
+
   assert(pageErrors.length === 0, `Phone viewport console/page errors: ${pageErrors.join(' | ')}`)
 } catch (error) {
   failures.push(error instanceof Error ? error.message : String(error))
