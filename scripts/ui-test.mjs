@@ -79,7 +79,16 @@ try {
   const hintBox = await page.getByTestId('rotate-hint').boundingBox()
   const rotateBox = await page.getByTestId('rotate-button').boundingBox()
   assert(hintBox && hintBox.x >= 0 && hintBox.y >= 0 && hintBox.x + hintBox.width <= 390 && hintBox.y + hintBox.height <= 844, `Rotate tooltip clipped on 390x844: ${JSON.stringify(hintBox)}`)
-  assert(rotateBox && hintBox && hintBox.y + hintBox.height <= rotateBox.y + 2, 'Rotate tooltip should sit above the Rotate button')
+  await page.waitForFunction(() => window.__rrr && window.__rrr.current && window.__rrr.current.layout.cell > 0)
+  const canvasBoxForHint = await page.locator('canvas').boundingBox()
+  const tipBanner = page.getByText('Drag shapes onto the grid')
+  const tipBox = await tipBanner.boundingBox().catch(() => null)
+  assert(hintBox && canvasBoxForHint && hintBox.y >= canvasBoxForHint.y + canvasBoxForHint.height - 1, 'Rotate tooltip should sit below the tray instead of covering gameplay instructions')
+  assert(rotateBox && hintBox && hintBox.y >= rotateBox.y + rotateBox.height - 1, 'Rotate tooltip should not cover the Rotate button or HUD')
+  if (tipBox && hintBox) {
+    const overlap = !(hintBox.y >= tipBox.y + tipBox.height || hintBox.y + hintBox.height <= tipBox.y)
+    assert(!overlap, 'Rotate tooltip should not cover the gameplay instruction banner')
+  }
   const body = await page.locator('body').innerText()
   assert(body.includes('Rocket Row Rally'), 'Game title missing on load')
   assert(!/Grok|Cursor/.test(body), 'Unexpected Grok/Cursor branding on screen')
@@ -273,6 +282,7 @@ try {
 
   await page.getByRole('button', { name: '★ Pro' }).click()
   await page.getByText('$4.99').waitFor()
+  await page.getByText('All 50 Space Mission levels').waitFor()
   await page.getByText('nothing to buy yet').waitFor()
   await page.getByRole('button', { name: 'Continue' }).click()
 
@@ -548,6 +558,7 @@ try {
   await safariPage.evaluate(() => {
     localStorage.clear()
     localStorage.setItem('rrr_rotate_hint_v1', '1')
+    localStorage.setItem('rrr_familytest_v1', '1')
   })
   await safariPage.reload({ waitUntil: 'networkidle' })
   await safariPage.getByTestId('home-screen').waitFor()

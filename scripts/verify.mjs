@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const js = readFileSync(join(root, 'assets/app.js'), 'utf8')
+const extras = readFileSync(join(root, 'assets/extras.js'), 'utf8')
 const html = readFileSync(join(root, 'index.html'), 'utf8')
 const css = readFileSync(join(root, 'assets/app.css'), 'utf8')
 const failures = []
@@ -15,6 +16,8 @@ function assert(cond, message) {
 
 const syntax = spawnSync(process.execPath, ['--check', join(root, 'assets/app.js')], { encoding: 'utf8' })
 assert(syntax.status === 0, `app.js failed syntax check: ${syntax.stderr}`)
+const extrasSyntax = spawnSync(process.execPath, ['--check', join(root, 'assets/extras.js')], { encoding: 'utf8' })
+assert(extrasSyntax.status === 0, `extras.js failed syntax check: ${extrasSyntax.stderr}`)
 
 assert(js.includes('children:`Continue`'), 'Continue button label is missing')
 assert(js.includes('children:`Exit`'), 'Exit button label is missing')
@@ -76,6 +79,20 @@ assert(js.includes('cacheCanvasBox'), 'Cached board rect during drag is missing'
 assert(js.includes('getCoalescedEvents'), 'Coalesced pointer tracking is missing')
 assert(js.includes('lift:e.touch?78:0'), 'Touch finger-lift offset is missing')
 assert(html.includes('Rocket Row Rally'), 'Document title branding is missing')
+assert(html.includes('./assets/extras.js'), 'Phone-audit extras script is missing from index.html')
+assert(!js.includes('Family Test'), 'Public Family Test button must stay off the Levels screen')
+assert(js.includes('rrr_familytest_v1'), 'Private tester unlock storage key is missing')
+assert(js.includes('All 50 Space Mission levels'), 'Pro screen must advertise all 50 Space Mission levels')
+assert(!js.includes('100+ Space Mission'), 'Pro screen must not claim 100+ Space Mission levels')
+assert(js.includes('charge-meter'), 'Charge meter test id is missing')
+assert(extras.includes('familytest'), 'Tester unlock query parameter is missing')
+assert(extras.includes('Tester mode enabled'), 'Tester mode enabled toast is missing')
+assert(extras.includes('Tester mode off'), 'Tester mode off toast is missing')
+assert(extras.includes('Share Score'), 'Share Score button is missing')
+assert(extras.includes('Get new levels first.'), 'Adult email signup copy is missing')
+assert(extras.includes('mailto:support@delavidolabs.com'), 'Signup mailto fallback is missing')
+assert(extras.includes('https://triviatumble.com/'), 'Trivia Tumble cross-link is missing')
+assert(extras.includes('rrr_daily_streak_v1'), 'Daily streak storage key is missing')
 assert(existsSync(join(root, 'CNAME')), 'CNAME is missing')
 
 if (failures.length) {
