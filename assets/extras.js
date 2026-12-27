@@ -376,6 +376,40 @@
     if (badge.textContent !== label) badge.textContent = label
   }
 
+  function decorateBranding() {
+    const home = document.querySelector('[data-testid="home-screen"]')
+    if (home) {
+      const card = home.firstElementChild
+      if (card && !card.querySelector('[data-testid="home-logo"]')) {
+        const logo = document.createElement('img')
+        logo.src = './assets/logo.png'
+        logo.alt = ''
+        logo.setAttribute('data-testid', 'home-logo')
+        logo.className = 'rrr-home-logo'
+        logo.decoding = 'async'
+        card.insertBefore(logo, card.firstChild)
+      }
+    }
+
+    const title = document.querySelector('[data-testid="game-title"]')
+    if (!title) return
+    const cluster = title.parentElement
+    if (!cluster) return
+    if (!cluster.querySelector('[data-testid="header-icon"]')) {
+      const icon = document.createElement('img')
+      icon.src = './assets/app-icon.png'
+      icon.alt = ''
+      icon.setAttribute('data-testid', 'header-icon')
+      icon.className = 'rrr-header-icon'
+      icon.width = 20
+      icon.height = 20
+      icon.decoding = 'async'
+      cluster.insertBefore(icon, cluster.firstChild)
+    }
+    const placeholder = cluster.querySelector('svg[aria-hidden="true"]')
+    if (placeholder) placeholder.style.display = 'none'
+  }
+
   function decorateDailyHeader() {
     const state = gameState()
     if (!state || state.mode !== 'daily') return
@@ -404,6 +438,7 @@
     if (ticking) return
     ticking = true
     try {
+      decorateBranding()
       decorateHomeDaily()
       decorateDailyHeader()
       decorateOverlays()
