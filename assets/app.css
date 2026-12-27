@@ -30,3 +30,6 @@ html,body{-webkit-text-size-adjust:100%;background:#0b1026;width:100%;height:100
 .rrr-streak-home{margin-left:8px}
 .rrr-daily-has-streak{display:inline-flex !important;align-items:center;justify-content:center;gap:6px}
 .rrr-streak-header{margin-top:2px}
+.rrr-home-logo{display:block;width:min(292px,100%);height:auto;margin:0 auto 2px;object-fit:contain;pointer-events:none}
+.rrr-header-icon{width:20px;height:20px;border-radius:5px;flex-shrink:0;object-fit:cover;box-shadow:0 0 8px rgba(111,227,255,.28)}
+@media (max-width:399px){.rrr-header-icon{width:16px;height:16px;border-radius:4px}}
